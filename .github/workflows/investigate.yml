@@ -72,21 +72,20 @@ jobs:
         env:
           RESEAU_TEST_ONLY: tcp_tests.jl
         run: julia --startup-file=no --project -e 'using Pkg; Pkg.test()'
-      - name: Throughput A/B on this runner (64 KiB, 1 MiB, no bound, 64 KiB again)
+      - name: Throughput A/B on this runner (1 MiB, 64 KiB, no bound, 1 MiB again)
         if: always() && startsWith(github.ref_name, 'fix/')
         run: |
           bench() {
             julia --startup-file=no --project investigate/bench_write.jl | sed "s/^BENCH|/BENCH|$1|/" | tee -a ab.txt
           }
-          bench "64 KiB"
-          sed -i 's/^const _MAX_IOCP_STREAM_WRITE = 64 \* 1024$/const _MAX_IOCP_STREAM_WRITE = 1024 * 1024/' src/iopoll/fd.jl
+          bench "1 MiB (the fix)"
+          sed -i 's/^const _MAX_IOCP_STREAM_WRITE = 1024 \* 1024$/const _MAX_IOCP_STREAM_WRITE = 64 * 1024/' src/iopoll/fd.jl
           grep -n '^const _MAX_IOCP_STREAM_WRITE' src/iopoll/fd.jl
-          bench "1 MiB"
-          julia --startup-file=no --project investigate/repro_write_deadline.jl one before proc default | sed 's/^/1 MiB bound: /' | tee -a ab.txt
+          bench "64 KiB"
           git checkout c1028191a853ee27238405065cb3d35cdd29010c -- src/iopoll/fd.jl
           bench "no bound (v1.7.2)"
           git checkout HEAD -- src/iopoll/fd.jl
-          bench "64 KiB again"
+          bench "1 MiB again"
           cat ab.txt >> "$GITHUB_STEP_SUMMARY"
       - name: tcp_tests.jl without the fix (the new test must fail on Windows)
         if: always() && startsWith(github.ref_name, 'fix/')
