@@ -487,7 +487,9 @@ end
 function _poller_thread_main!(state::Poller)
     while @atomic state.running
         delay_ns = _poll_delay_ns(state)
+        _wdtrace("poller: poll_once delay_ns=", delay_ns)
         errno = _backend_poll_once!(state, delay_ns)
+        _wdtrace("poller: poll_once returned errno=", errno)
         @atomic :release state.poll_until_ns = Int64(0)
         _drain_expired_time_entries!(state, Int64(time_ns()))
         errno == Int32(0) && continue
@@ -526,6 +528,7 @@ function _poller_thread_entry(arg::Ptr{Cvoid})::Ptr{Cvoid}
 end
 
 function __init__()
+    _WD_TRACE[] = haskey(ENV, "RESEAU_WD_TRACE")
     _POLLER_THREAD_ENTRY_C[] = @cfunction(_poller_thread_entry, Ptr{Cvoid}, (Ptr{Cvoid},))
     if _is_generating_output()
         atexit(shutdown!)

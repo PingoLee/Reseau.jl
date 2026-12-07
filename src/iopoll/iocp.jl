@@ -347,13 +347,18 @@ Only the completion consumer may clear `active`; until then the OVERLAPPED and
 its buffer roots must remain live and the storage must not be reused.
 """
 function _cancel_iocp_op!(reg::IocpRegistration, op::IocpOp; strict::Bool = false)::Bool
-    (@atomic :acquire op.active) || return false
+    if !(@atomic :acquire op.active)
+        _wdtrace("_cancel_iocp_op!: mode=", op.mode, " op not active, CancelIoEx not called")
+        return false
+    end
     ok = @gcsafe_win32_ccall _KERNEL32.CancelIoEx(
         _socket_handle(reg.fd)::Ptr{Cvoid},
         _op_ptr(op)::Ptr{Cvoid},
     )::Int32
+    ok != 0 && _wdtrace("_cancel_iocp_op!: mode=", op.mode, " kind=", op.kind, " CancelIoEx ok")
     if ok == 0
         err = _win_get_last_error()
+        _wdtrace("_cancel_iocp_op!: mode=", op.mode, " kind=", op.kind, " CancelIoEx failed, GetLastError=", err)
         if err == _ERROR_NOT_FOUND
             # No request remains cancellable, but the completion packet is
             # still the lifetime/reuse fence. In particular, GQCSEx may already
@@ -565,12 +570,14 @@ function _submit_iocp_op!(
         # WSARecv/WSASend/WSARecvFrom/WSASendTo return 0 on synchronous
         # success, unlike the ConnectEx/AcceptEx BOOL convention handled below.
         if rc == 0
+            op.kind == IocpOpKind.WRITE && _wdtrace("_submit_iocp_op!: WSASend nbytes=", nbytes, " completed synchronously, wait_on_success=", reg.wait_on_success)
             reg.wait_on_success && return Int32(0)
             @atomic :release op.active = false
             _notify_registration!(registration, op.mode)
             return Int32(0)
         end
         err = _wsa_get_last_error()
+        op.kind == IocpOpKind.WRITE && _wdtrace("_submit_iocp_op!: WSASend nbytes=", nbytes, " rc=", rc, " WSAGetLastError=", err, err == _ERROR_IO_PENDING ? " (pending)" : "")
         if err == _ERROR_IO_PENDING
             return Int32(0)
         end
@@ -1103,11 +1110,13 @@ function _backend_poll_once!(state::Poller, delay_ns::Int64)::Int32
         return _map_win_errno(err)
     end
     n = Int(removed[])
+    _wdtrace("poll_once: GQCSEx removed ", n, " packet(s)")
     ready_events = backend.ready_events
     ready_count = 0
     for i in 1:n
         entry = entries[i]
         if entry.key == _WAKE_KEY && entry.overlapped == C_NULL
+            _wdtrace("poll_once: wake packet")
             # Reseau runs one dedicated poller thread, so once the wake packet is
             # consumed the coalescing latch must always be cleared. Leaving it set
             # after a zero-timeout poll can suppress the next real wake and strand
@@ -1155,8 +1164,9 @@ function _backend_poll_once!(state::Poller, delay_ns::Int64)::Int32
         finally
             unlock(state.lock)
         end
-        dispatch || continue
         status = UInt32(entry.internal & UInt(typemax(UInt32)))
+        _wdtrace("poll_once: packet mode=", mode, " probe=", is_probe, " ntstatus=0x", string(status; base = 16), " qty=", entry.qty, " dispatch=", dispatch)
+        dispatch || continue
         ready_count += 1
         ready_events[ready_count] = PollEvent(
             INVALID_FD,

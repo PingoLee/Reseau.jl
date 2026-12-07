@@ -170,6 +170,7 @@ function deadline_fire!(
     finally
         unlock(pd.lock)
     end
+    _wdtrace("deadline_fire!: mode=", mode, " wake_read=", wake_read, " wake_write=", wake_write)
     if wake_read && wake_write
         _wake_waiters!(pd, PollMode.READWRITE)
     elseif wake_read
@@ -452,6 +453,7 @@ function _wait_iocp_completion!(registration::Registration, pd::PollState, mode:
     while true
         reason = pollwait!(waiter)
         err = _check_error(pd, mode)
+        mode == PollMode.WRITE && _wdtrace("_wait_iocp_completion!: woke reason=", reason, " poll_err=", err)
         # READY dominates a latched CANCELED token in PollWaiter. Honor a
         # concurrently published deadline/close error before consulting the
         # operation fence, otherwise that only error wake can be consumed as
@@ -490,10 +492,16 @@ successfully before the cancel took effect; see `_completed_before_cancel`.
 """
 function _drain_canceled_iocp_op!(registration::Registration, mode::PollMode.T)::Tuple{UInt32, Int32}
     canceled = _iocp_cancel_mode!(registration, mode)
+    mode == PollMode.WRITE && _wdtrace("_drain_canceled_iocp_op!: cancel_mode returned ", canceled)
     waiter = mode == PollMode.WRITE ? registration.write_waiter : registration.read_waiter
     while true
-        canceled && pollwait!(waiter)
+        if canceled
+            mode == PollMode.WRITE && _wdtrace("_drain_canceled_iocp_op!: parking for the completion packet")
+            reason = pollwait!(waiter)
+            mode == PollMode.WRITE && _wdtrace("_drain_canceled_iocp_op!: woke reason=", reason)
+        end
         bytes, errno = mode == PollMode.WRITE ? _iocp_finish_write!(registration) : _iocp_finish_read!(registration)
+        mode == PollMode.WRITE && _wdtrace("_drain_canceled_iocp_op!: finish bytes=", bytes, " errno=", errno)
         errno == Int32(Base.Libc.EAGAIN) || return bytes, errno
         # The completion packet has not been consumed yet. Keep waiting through
         # stale deadline/close wakes until the poller dispatches it.
@@ -950,6 +958,7 @@ function _write_ptr!(fd::FD, p::Ptr{UInt8}, nbytes::Int, root=nothing)::Int
                 GC.@preserve io_root begin
                     while true
                         errno = _iocp_submit_write!(registration, io_ptr, chunk, io_root)
+                        _wdtrace("_write_ptr!: submit chunk=", chunk, " nn=", nn, " errno=", errno)
                         errno == Int32(0) && break
                         if errno == Int32(Base.Libc.EALREADY)
                             waitwrite(fd.pd, fd.is_file)
@@ -961,11 +970,13 @@ function _write_ptr!(fd::FD, p::Ptr{UInt8}, nbytes::Int, root=nothing)::Int
                         _wait_iocp_completion!(registration, fd.pd, PollMode.WRITE, fd.is_file)
                         _iocp_finish_write!(registration)
                     catch err
+                        _wdtrace("_write_ptr!: wait interrupted by ", typeof(err))
                         drained = _drain_canceled_iocp_op!(registration, PollMode.WRITE)
                         _completed_before_cancel(drained[2], err) || rethrow(err)
                         drained
                     end
                 end
+                _wdtrace("_write_ptr!: op done bytes=", bytes, " result=", result)
                 result == Int32(0) || throw(SystemError("write", Int(result)))
                 bytes == UInt32(0) && throw(EOFError())
                 nn = _checked_write_advance(nn, Int(bytes), Int(chunk))

@@ -215,8 +215,10 @@ end
 @inline function _maybe_wake_for_earlier_time!(state::Poller, new_earliest::Int64)
     new_earliest > 0 || return nothing
     poll_until_ns = @atomic state.poll_until_ns
+    _wdtrace("schedule: new_earliest=", new_earliest, " poll_until_ns=", poll_until_ns)
     if poll_until_ns == 0 || new_earliest < poll_until_ns
         errno = _backend_wake!(state)
+        _wdtrace("schedule: _backend_wake! errno=", errno)
         errno == Int32(0) || _throw_errno("iopoll wake", errno)
     end
     return nothing

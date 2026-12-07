@@ -1,4 +1,14 @@
 const SysFD = SocketOps.SocketFD
+
+# INVESTIGATION ONLY (branch investigate/windows-write-deadline): prints that
+# follow a write deadline from the timer to the waiter. Off unless
+# RESEAU_WD_TRACE is set when the module loads.
+const _WD_TRACE = Ref(false)
+@noinline function _wdtrace(args...)
+    _WD_TRACE[] || return nothing
+    Core.println(Core.stderr, "[wd ", Int64(time_ns()) ÷ 1000, "us t", Threads.threadid(), "] ", args...)
+    return nothing
+end
 const INVALID_FD = SocketOps.INVALID_SOCKET
 
 @inline _is_valid_fd(fd::SysFD)::Bool = SocketOps.is_valid_socket(fd)
@@ -220,7 +230,10 @@ function pollnotify!(waiter::PollWaiter, reason::PollWakeReason.T = PollWakeReas
             # wake of exactly this task.
             waiting = state::Task
             _, committed = @atomicreplace(waiter.state, state => token)
-            committed && return _pollwake_schedule!(waiting)
+            if committed
+                _wdtrace("pollnotify!: scheduling parked task, reason=", reason)
+                return _pollwake_schedule!(waiting)
+            end
         end
     end
 end
