@@ -1,0 +1,83 @@
+name: Investigate write deadline
+
+on:
+  push:
+    branches: ['investigate/**', 'fix/**']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  repro:
+    name: ${{ matrix.os }} - t${{ matrix.threads }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            threads: 1
+          - os: windows-latest
+            threads: 2
+          - os: ubuntu-latest
+            threads: 2
+    env:
+      JULIA_NUM_THREADS: ${{ matrix.threads }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+      - uses: julia-actions/setup-julia@v2
+        with:
+          version: '1.13'
+          arch: x64
+      - name: Instantiate
+        run: julia --startup-file=no --project -e 'using Pkg; Pkg.instantiate(); Pkg.precompile(); using InteractiveUtils; versioninfo()'
+      - name: All variants
+        run: |
+          julia --startup-file=no --project investigate/repro_write_deadline.jl all | tee all.txt
+          {
+            echo "### ${{ matrix.os }}, JULIA_NUM_THREADS=${{ matrix.threads }}"
+            grep -E '^\||^SUMMARY' all.txt
+          } >> "$GITHUB_STEP_SUMMARY"
+      - name: Throughput of one large write
+        if: always()
+        run: |
+          julia --startup-file=no --project investigate/bench_write.jl | tee bench.txt
+          grep '^BENCH' bench.txt >> "$GITHUB_STEP_SUMMARY"
+      - name: Traced variants
+        if: always() && startsWith(github.ref_name, 'investigate/')
+        env:
+          RESEAU_WD_TRACE: '1'
+        run: |
+          for v in "one before sockets default" "one before proc default" "one parked proc default" "chunks before proc default"; do
+            echo "::group::trace: $v"
+            julia --startup-file=no --project investigate/repro_write_deadline.jl $v > trace.txt 2>&1 || true
+            lines=$(wc -l < trace.txt)
+            echo "($lines lines)"
+            if [ "$lines" -gt 400 ]; then
+              head -n 120 trace.txt; echo "[...]"; tail -n 280 trace.txt
+            else
+              cat trace.txt
+            fi
+            echo "::endgroup::"
+          done
+      - name: tcp_tests.jl with the fix
+        if: always() && startsWith(github.ref_name, 'fix/')
+        env:
+          RESEAU_TEST_ONLY: tcp_tests.jl
+        run: julia --startup-file=no --project -e 'using Pkg; Pkg.test()'
+      - name: tcp_tests.jl without the fix (the new test must fail on Windows)
+        if: always() && startsWith(github.ref_name, 'fix/')
+        env:
+          RESEAU_TEST_ONLY: tcp_tests.jl
+        run: |
+          git checkout HEAD~1 -- src/iopoll/fd.jl
+          if julia --startup-file=no --project -e 'using Pkg; Pkg.test()' > nofix.txt 2>&1; then r=passed; else r=FAILED; fi
+          grep -E -A12 'write deadline ends a large write' nofix.txt | head -40 || true
+          echo "tcp_tests.jl without the fix: $r" | tee -a "$GITHUB_STEP_SUMMARY"
