@@ -1530,6 +1530,40 @@ end
     end
 end
 
+@testset "write deadline ends a large write to a peer that stopped reading" begin
+    listener = nothing
+    client = nothing
+    server = nothing
+    try
+        listener = NC.listen(NC.loopback_addr(0); backlog = 4)
+        laddr = NC.addr(listener)::NC.SocketAddrV4
+        accept_task = errormonitor(@async NC.accept(listener))
+        client = NC.connect(NC.loopback_addr(Int(laddr.port)))
+        server = fetch(accept_task)
+        # The client never reads, so one write far larger than the socket
+        # buffers must park. Winsock would accept a single send of this size
+        # whole, and the write would return without ever waiting.
+        payload = zeros(UInt8, 64 << 20)
+        writer = @async try
+            write(server, payload)
+        catch err
+            err
+        end
+        waiter = IP.current_registration(server.fd.pfd.pd).write_waiter
+        # The `istaskdone` check only keeps a write that never parks from
+        # hanging the test; the assertion below then fails on its result.
+        while !istaskdone(writer) && !((@atomic :acquire waiter.state) isa Task)
+            yield()
+        end
+        NC.set_write_deadline!(server, Int64(1))
+        @test fetch(writer) isa NC.DeadlineExceededError
+    finally
+        _close_quiet!(server)
+        _close_quiet!(client)
+        _close_quiet!(listener)
+    end
+end
+
 @static if Sys.iswindows()
 @testset "IOCP completion that races a deadline is delivered" begin
     # Spin without yielding until the poller thread has dispatched a completion

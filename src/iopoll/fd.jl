@@ -51,6 +51,14 @@ const _MAX_RW = 1 << 30
 # caller memory after the unsafe_read/unsafe_write call has unwound.
 const _MAX_IOCP_RAW_BUFFER = 64 * 1024
 
+# Winsock accepts a whole overlapped stream send, whatever its size, while the
+# socket holds fewer than SO_SNDBUF unsent bytes. One large WSASend to a peer
+# that stopped reading therefore completes at once: the kernel buffers all of
+# it, the caller sees no backpressure, and a write deadline has nothing to
+# interrupt. Bounded sends make the write pend once the socket buffer is full,
+# as a large write does on the other platforms.
+const _MAX_IOCP_STREAM_WRITE = 64 * 1024
+
 @inline function _checked_write_advance(total::Int, wrote::Int, requested::Int)::Int
     wrote > requested && throw(ErrorException("invalid return from write: got $wrote from a write of $requested"))
     return total + wrote
@@ -937,6 +945,8 @@ function _write_ptr!(fd::FD, p::Ptr{UInt8}, nbytes::Int, root=nothing)::Int
                 registration = _poll_registration(fd.pd)
                 chunk_int = raw_pointer ?
                     min(nbytes - nn, _MAX_IOCP_RAW_BUFFER) :
+                    fd.is_stream ?
+                    min(nbytes - nn, _MAX_IOCP_STREAM_WRITE) :
                     _max_rw_chunk(nbytes - nn)
                 chunk = UInt32(chunk_int)
                 io_root = raw_pointer ? bounce::Vector{UInt8} : root
