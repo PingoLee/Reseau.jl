@@ -56,8 +56,9 @@ const _MAX_IOCP_RAW_BUFFER = 64 * 1024
 # that stopped reading therefore completes at once: the kernel buffers all of
 # it, the caller sees no backpressure, and a write deadline has nothing to
 # interrupt. Bounded sends make the write pend once the socket buffer is full,
-# as a large write does on the other platforms.
-const _MAX_IOCP_STREAM_WRITE = 64 * 1024
+# as a large write does on the other platforms. One MiB keeps loopback
+# throughput at the level of a single send; 64 KiB pieces measured slower.
+const _MAX_IOCP_STREAM_WRITE = 1024 * 1024
 
 @inline function _checked_write_advance(total::Int, wrote::Int, requested::Int)::Int
     wrote > requested && throw(ErrorException("invalid return from write: got $wrote from a write of $requested"))
