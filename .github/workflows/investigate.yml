@@ -31,7 +31,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          fetch-depth: 2
+          fetch-depth: 0
       - uses: julia-actions/setup-julia@v2
         with:
           version: '1.13'
@@ -72,12 +72,28 @@ jobs:
         env:
           RESEAU_TEST_ONLY: tcp_tests.jl
         run: julia --startup-file=no --project -e 'using Pkg; Pkg.test()'
+      - name: Throughput A/B on this runner (64 KiB, 1 MiB, no bound, 64 KiB again)
+        if: always() && startsWith(github.ref_name, 'fix/')
+        run: |
+          bench() {
+            julia --startup-file=no --project investigate/bench_write.jl | sed "s/^BENCH|/BENCH|$1|/" | tee -a ab.txt
+          }
+          bench "64 KiB"
+          sed -i 's/^const _MAX_IOCP_STREAM_WRITE = 64 \* 1024$/const _MAX_IOCP_STREAM_WRITE = 1024 * 1024/' src/iopoll/fd.jl
+          grep -n '^const _MAX_IOCP_STREAM_WRITE' src/iopoll/fd.jl
+          bench "1 MiB"
+          julia --startup-file=no --project investigate/repro_write_deadline.jl one before proc default | sed 's/^/1 MiB bound: /' | tee -a ab.txt
+          git checkout c1028191a853ee27238405065cb3d35cdd29010c -- src/iopoll/fd.jl
+          bench "no bound (v1.7.2)"
+          git checkout HEAD -- src/iopoll/fd.jl
+          bench "64 KiB again"
+          cat ab.txt >> "$GITHUB_STEP_SUMMARY"
       - name: tcp_tests.jl without the fix (the new test must fail on Windows)
         if: always() && startsWith(github.ref_name, 'fix/')
         env:
           RESEAU_TEST_ONLY: tcp_tests.jl
         run: |
-          git checkout HEAD~1 -- src/iopoll/fd.jl
+          git checkout c1028191a853ee27238405065cb3d35cdd29010c -- src/iopoll/fd.jl
           if julia --startup-file=no --project -e 'using Pkg; Pkg.test()' > nofix.txt 2>&1; then r=passed; else r=FAILED; fi
           grep -E -A12 'write deadline ends a large write' nofix.txt | head -40 || true
           echo "tcp_tests.jl without the fix: $r" | tee -a "$GITHUB_STEP_SUMMARY"
